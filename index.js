@@ -1,51 +1,110 @@
 const mineflayer = require('mineflayer');
-const express = require('express');
 
-// 1. Keep-alive web server for free bot hosts
-const app = express();
-app.get('/', (req, res) => res.send('Bot is running!'));
-app.listen(process.env.PORT || 3000, () => console.log('Keep-alive server ready.'));
-
-// 2. Bot Configuration (Pre-filled for your server)
+// Bot configuration for gamer1123.play.hosting:25996
 const CONFIG = {
   host: process.env.MC_HOST || 'gamer1123.play.hosting',
-  port: parseInt(process.env.MC_PORT || '25996'),
+  port: parseInt(process.env.MC_PORT || '25996', 10),
   username: process.env.MC_USER || 'AFK_Guardian',
-  version: process.env.MC_VERSION || '26.1', // Works on 26.3 if ViaVersion is installed
-  auth: 'offline' // Change to 'microsoft' if online-mode=true (cracked off)
+  version: process.env.MC_VERSION || '26.1', // Requires ViaVersion on a 26.3 server
+  auth: process.env.MC_AUTH || 'offline', // Set to 'microsoft' if online-mode=true
+  hideErrors: false
 };
 
-let bot;
+let bot = null;
+let reconnectTimer = null;
+let antiAfkTimer = null;
+
+function clearTimers() {
+  if (antiAfkTimer) {
+    clearInterval(antiAfkTimer);
+    antiAfkTimer = null;
+  }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function scheduleReconnect(delayMs = 30000) {
+  if (reconnectTimer) return;
+  console.log(`[BOT] Reconnecting in ${delayMs / 1000}s...`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    createBot();
+  }, delayMs);
+}
+
+function startAntiAfk() {
+  if (antiAfkTimer) clearInterval(antiAfkTimer);
+
+  antiAfkTimer = setInterval(() => {
+    if (!bot || !bot.entity) return;
+
+    // Look in a random direction and do a quick jump + sneak pulse
+    const yaw = Math.random() * Math.PI * 2;
+    const pitch = (Math.random() - 0.5) * 0.4;
+    bot.look(yaw, pitch, true);
+
+    bot.setControlState('jump', true);
+    setTimeout(() => {
+      if (bot) bot.setControlState('jump', false);
+    }, 350);
+
+    // Occasional arm swing
+    if (Math.random() > 0.5) {
+      bot.swingArm('right');
+    }
+  }, 45000); // Every 45 seconds
+}
 
 function createBot() {
-  console.log(`Connecting to ${CONFIG.host}:${CONFIG.port}...`);
-  bot = mineflayer.createBot(CONFIG);
+  clearTimers();
+  console.log(`[BOT] Connecting to ${CONFIG.host}:${CONFIG.port} as ${CONFIG.username} (v${CONFIG.version})...`);
 
-  bot.on('spawn', () => {
-    console.log('Bot successfully joined gamer1123.play.hosting!');
+  try {
+    bot = mineflayer.createBot(CONFIG);
+  } catch (err) {
+    console.error('[BOT] Failed to create bot:', err.message);
+    return scheduleReconnect(30000);
+  }
 
-    // Anti-AFK loop (looks around & jumps every 45s to prevent idle kick)
-    const antiAfkInterval = setInterval(() => {
-      if (!bot || !bot.entity) return;
-      const yaw = Math.random() * Math.PI * 2;
-      bot.look(yaw, 0, true);
-      bot.setControlState('jump', true);
-      setTimeout(() => {
-        if (bot) bot.setControlState('jump', false);
-      }, 400);
-    }, 45000);
-
-    bot.once('end', () => clearInterval(antiAfkInterval));
+  bot.once('login', () => {
+    console.log('[BOT] Logged in successfully.');
   });
 
-  bot.on('kicked', (reason) => console.log('Kicked:', reason));
-  bot.on('error', (err) => console.log('Error:', err.message));
+  bot.once('spawn', () => {
+    console.log(`[BOT] Spawned in ${CONFIG.host}:${CONFIG.port}! Starting Anti-AFK.`);
+    startAntiAfk();
+  });
 
-  // Auto-reconnect after 30 seconds
-  bot.on('end', () => {
-    console.log('Disconnected. Reconnecting in 30 seconds...');
-    setTimeout(createBot, 30000);
+  bot.on('death', () => {
+    console.log('[BOT] Died. Respawning...');
+    bot.respawn();
+  });
+
+  bot.on('kicked', (reason) => {
+    console.log('[BOT] Kicked:', typeof reason === 'string' ? reason : JSON.stringify(reason));
+  });
+
+  bot.on('error', (err) => {
+    console.error('[BOT] Error:', err.message);
+  });
+
+  bot.once('end', (reason) => {
+    console.log(`[BOT] Disconnected (${reason || 'unknown'}).`);
+    clearTimers();
+    bot = null;
+    scheduleReconnect(30000);
   });
 }
+
+// Keep process alive on unexpected errors
+process.on('uncaughtException', (err) => {
+  console.error('[PROCESS] Uncaught exception:', err.message);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[PROCESS] Unhandled rejection:', reason);
+});
 
 createBot();
